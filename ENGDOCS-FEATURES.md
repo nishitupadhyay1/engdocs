@@ -32,7 +32,7 @@ If you want a proper review feature (reviewer name, comment text, resolved/unres
 * **Images.** Insert from the toolbar, drag in, or paste. They are saved as files beside your document. *Store embedded images as files* (File menu) moves older embedded images to `assets/`. Set a width with `![alt|420px](path)`.
 * **Code.** Syntax colours for Python, C, C++/Arduino and IEC 61131-3 Structured Text (`st`). Every block gets line numbers and a Copy button.
 * **Equations.** LaTeX with KaTeX: `$…$`, `$$…$$`, `\(…\)`, `\[…\]`.
-* **Links.** Links to other `.md` files open them in the app. Rename or move a file and links to it from other files are rewritten (you are shown what will change first).
+* **Links.** A link to a heading works the way it does in VS Code's preview and on GitHub: `[Back to Top](#my-title)` finds the heading "My Title" (not case-sensitive; spaces become hyphens, punctuation is dropped, so `#b-meeting---august` finds "B Meeting - August"; a repeated heading is `#name`, `#name-1`, …). It works in the preview, in the PDF, and with Ctrl+click in the editor. Links to other `.md` files open them in the app. Rename or move a file and links to it from other files are rewritten (you are shown what will change first).
 * **Other files.** PDFs, Word (.docx) files and images open in a viewer.
 * **Search** across the folder.
 * **Themes.** Light and dark.
@@ -60,6 +60,12 @@ If you want a proper review feature (reviewer name, comment text, resolved/unres
 * Includes are read from disk; the same checks run and are listed in the **EngDocs** output panel.
 * Header problems show in VS Code's Problems list. The required fields come from the `engdocs.requiredFields` setting.
 * Needs Chrome or Edge installed (or set `engdocs.browserPath`).
+* **How the extension gets its layout (headers, footers, page size, cover).** The extension has no settings screen of its own; it uses the same settings as the web app, in this order:
+  1. The document's own `page_setup:` block in its frontmatter. This always wins and works for notes and controlled documents alike.
+  2. Otherwise, the browser-wide Page setup from the web app. The web app copies it to `_templates/engdocs-settings.json` in the folder you have open **every time you press Save in Page setup**. The extension reads that file from the VS Code workspace folder (or from the document's own folder if there is no workspace). Use the same folder in both, press Save once, and the file exists. The `engdocs.settingsFile` setting changes the file's location.
+  3. Otherwise, the built-in defaults.
+  * **Notes are different:** a file without any controlled field (no `doc_number`, `status`, `revisions`, `author`, `approver`, `compliance` or `classification`) gets a simple header (title and date) and a "Page x of y" footer, and the browser-wide header and footer are **not** used. To change a note's header and footer, put a `page_setup:` block in its frontmatter (see the layout guide). Paper size and orientation from the browser-wide settings do apply to notes.
+  * After each export, the message tells you if the settings file was missing or unreadable.
 
 ## 5. Tips and tricks
 

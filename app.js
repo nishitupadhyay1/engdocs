@@ -227,7 +227,7 @@ function renderBody(src, opts = {}) {
   src = pre.text;
   const prot = protect(src), maths = prot.maths;
   const fn = EngRich.extractFootnotes(prot.text), text = fn.text;                    // footnote definitions come out of the body; math is already hidden
-  const anchors = new Map(), rissues = [], sections = [];
+  const anchors = new Map(), rissues = [], sections = [], slugs = new Map();
   const toc = [], cnt = [0, 0, 0, 0];
   let hIdx = 0, taskIdx = 0, imgIdx = 0;
 
@@ -237,6 +237,7 @@ function renderBody(src, opts = {}) {
     heading(t, level, raw) {
       const i = hIdx++, at = EngRich.parseAttrs(t);                                 // "## Title {#id .landscape}"
       t = at.text; raw = EngRich.parseAttrs(raw).text;
+      EngRich.addSlug(slugs, t, i);                                                  // so [text](#heading-text) finds it
       let num = '';
       if (level <= 4) {
         cnt[level - 1]++;
@@ -294,7 +295,7 @@ function renderBody(src, opts = {}) {
     const inst = new marked.Marked({ gfm: true, breaks: false, renderer, extensions: EngRich.extensions({ prefix }) });
     const prep = EngRich.prepare(inst.lexer(text), inst, { tableWidths: effectivePage(opts.meta).table_widths === 'dashes', anchors, issues: rissues });
     lists.tables = prep.lists.tables; lists.figures = prep.lists.figures;
-    html = EngRich.finish(inst.parser(prep.tokens), { anchors, prefix, issues: rissues, inst, footnotes: fn.defs });
+    html = EngRich.finish(inst.parser(prep.tokens), { anchors, prefix, issues: rissues, inst, footnotes: fn.defs, slugs });
   } catch (e) {
     console.error('Markdown parse failed', e);
     html = `<pre class="math-err">${esc(e.message)}</pre>`;
@@ -619,6 +620,11 @@ function paperOf(pg) {                                   // -> { name, pw, ph (p
 }
 const landscapeDoc = (pg) => /^landscape$/i.test(String((pg && pg.orientation) || ''));
 const mmStr = (n) => String(Math.round(n * 100) / 100) + 'mm';
+function pageMargin(pg) {                                // "margin: …" from margin_top/right/bottom/left (mm, 5 to 50), or nothing for the standard margins
+  const mm = (v, d) => { const n = parseFloat(v); return Number.isFinite(n) ? Math.min(50, Math.max(5, n)) : d; };
+  return ['margin_top', 'margin_right', 'margin_bottom', 'margin_left'].some((k) => pg[k] != null && pg[k] !== '')
+    ? `margin: ${mm(pg.margin_top, 24)}mm ${mm(pg.margin_right, 18)}mm ${mm(pg.margin_bottom, 22)}mm ${mm(pg.margin_left, 18)}mm;` : '';
+}
 function pageDims(pg) {                                  // the document's own page, and the two named variants used for landscape/portrait sections
   const p = paperOf(pg), land = landscapeDoc(pg);
   return { ...p, land, w: land ? p.ph : p.pw, h: land ? p.pw : p.ph, size: `${mmStr(land ? p.ph : p.pw)} ${mmStr(land ? p.pw : p.ph)}`, wide: `${mmStr(p.ph)} ${mmStr(p.pw)}`, tall: `${mmStr(p.pw)} ${mmStr(p.ph)}` };
@@ -636,7 +642,7 @@ function buildNotePrint(parsed) {
   const rule = '0.4pt solid #94a3b8';
   const box = `font: ${pg.font_size}pt Arial, Helvetica, sans-serif; color: #334155; white-space: nowrap;`;
   const mb = (pos, tpl) => { const edge = pos.startsWith('top') ? 'bottom' : 'top'; return `@${pos} { content: ${tplToCss(tpl, vals)}; ${box} ${pg.rule ? `border-${edge}: ${rule}; padding-${edge}: 2mm;` : ''} }`; };
-  $('#printPageStyle').textContent = `@media print { @page { size: ${pageDims(pg).size}; ${['top-left','top-center','top-right','bottom-left','bottom-center','bottom-right'].map((p, i) => mb(p, [pg.header_left, pg.header_centre, pg.header_right, pg.footer_left, pg.footer_centre, pg.footer_right][i])).join('\n')} } }`;
+  $('#printPageStyle').textContent = `@media print { @page { size: ${pageDims(pg).size}; ${pageMargin(pg)} ${['top-left','top-center','top-right','bottom-left','bottom-center','bottom-right'].map((p, i) => mb(p, [pg.header_left, pg.header_centre, pg.header_right, pg.footer_left, pg.footer_centre, pg.footer_right][i])).join('\n')} } }`;
 }
 
 function buildPrint() {
@@ -715,9 +721,7 @@ function pageCss(pg, mb, landscape, noCover) {
   }).join('\n');
   const om = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : null);
   const first = om(pg.first), even = om(pg.even), odd = om(pg.odd), mirror = pg.mirror === true;
-  const mm = (v, d) => { const n = parseFloat(v); return Number.isFinite(n) ? Math.min(50, Math.max(5, n)) : d; };
-  const hasMargin = ['margin_top', 'margin_right', 'margin_bottom', 'margin_left'].some((k) => pg[k] != null && pg[k] !== '');
-  const margin = hasMargin ? `margin: ${mm(pg.margin_top, 24)}mm ${mm(pg.margin_right, 18)}mm ${mm(pg.margin_bottom, 22)}mm ${mm(pg.margin_left, 18)}mm;` : '';
+  const margin = pageMargin(pg);
   const all = {}; PAGE_KEYS.forEach((k) => (all[k] = pg[k]));
   let css = `@media print {
     @page { size: ${dims.size}; ${margin}
@@ -2259,6 +2263,18 @@ const updateStats = debounce(() => {
 /* =====================================================================
    Scroll sync (editor → preview) and active-section highlight in the Contents list
    ===================================================================== */
+/* The line of the heading a "#heading-text" link points to (editor modes). Uses the same slug rules as the rendered page. */
+function sourceHeadingLine(id) {
+  const want = EngRich.slugKey(id), table = new Map(), lines = new Map(); let fence = false;
+  state.md.split('\n').forEach((l, i) => {
+    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; return; }
+    const m = !fence && /^ {0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(l); if (!m) return;
+    const txt = EngRich.parseAttrs(m[1]).text.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`~]/g, '');
+    const before = table.size; EngRich.addSlug(table, txt, i + 1);
+    if (table.size > before) lines.set([...table.keys()].pop(), i + 1);
+  });
+  return lines.get(want) || 0;
+}
 function headingLines(body) {
   const fm = splitFrontmatter(state.md);
   const off = fm.yamlText === null ? 0 : state.md.slice(0, state.md.length - fm.body.length).split('\n').length - 1;
@@ -3390,7 +3406,13 @@ document.addEventListener('click', (e) => {
   if (raw.startsWith('#')) {                                                         // cross-reference, footnote or heading link inside the page: scroll there without touching the address bar
     if (a.closest('#view0, #view1')) return;                                          // the side panes have their own handler
     const grp = a.closest('#grp0, #grp1'), el = raw.length > 1 ? document.getElementById(raw.slice(1)) : null;
-    if (el && grp.contains(el)) { e.preventDefault(); el.scrollIntoView({ block: 'start' }); }
+    if (el && grp.contains(el)) { e.preventDefault(); el.scrollIntoView({ block: 'start' }); return; }
+    if (a.closest('.cm-content') && !(e.ctrlKey || e.metaKey)) return;               // in the editor a plain click just places the cursor
+    if (a.closest('.cm-content') && raw.length > 1) {                                  // a link written as #heading-text, followed in the editor
+      const ln = sourceHeadingLine(raw.slice(1));
+      e.preventDefault();
+      if (ln) { editor.gotoLine(ln); editor.focus(); } else toast('No heading matches ' + raw, true);
+    }
     return;
   }
   if (a.closest('.cm-content') && !(e.ctrlKey || e.metaKey)) return;               // in the editor a plain click just places the cursor

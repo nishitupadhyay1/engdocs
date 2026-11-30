@@ -1,7 +1,7 @@
 'use strict';
 // EngDocs service worker: cache-first, everything is local so the app works fully offline.
 // Bump CACHE whenever any file in PRECACHE changes; users then get an "update available" prompt.
-const CACHE = 'eng-docs-v29';
+const CACHE = 'eng-docs-v30';
 const PRECACHE = [
   './',
   './index.html',

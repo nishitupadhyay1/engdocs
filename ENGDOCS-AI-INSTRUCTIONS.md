@@ -197,6 +197,10 @@ As shown in [](#duty) and [](#curve), …
 * Ids use letters, digits, `-`, `_`. Each id must be unique.
 * A reference to an id that does not exist prints `??`. Check every `[](#…)` has a matching id.
 
+### Links to headings (contents, "Back to top")
+
+`[Back to top](#main-heading-text)` works. The target is the heading text in lower case with spaces as hyphens and punctuation removed (`## Varsha Milan / Angira` is `#varsha-milan-angira`). Matching is not case-sensitive. A repeated heading is `#name`, then `#name-1`. Check each link matches a heading that exists. Do not use `&ensp;` or `&emsp;` to indent headings; use plain headings.
+
 ### Footnotes
 
 ```markdown
