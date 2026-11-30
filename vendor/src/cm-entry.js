@@ -8,7 +8,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, syntaxTree } from '@codemirror/language';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, snippetCompletion } from '@codemirror/autocomplete';
-import { tags as t } from '@lezer/highlight';
+import { tags as t, Tag } from '@lezer/highlight';
 import { liveExtensions, refreshFm } from './live.js';
 
 /* ---------- YAML frontmatter as its own block, so "---" is not read as a rule / setext heading ---------- */
@@ -30,6 +30,57 @@ export const Frontmatter = {
   }],
 };
 
+/* ---------- ==highlight== (same rules as GitHub's ~~strikethrough~~: the marks must touch the text) ---------- */
+const hlTag = Tag.define();
+const HighlightDelim = { resolve: 'Highlight', mark: 'HighlightMark' };
+const PUNCT = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~\u00A1\u2010-\u2027]/;
+export const Highlight = {
+  defineNodes: [{ name: 'Highlight', style: { 'Highlight/...': hlTag } }, { name: 'HighlightMark', style: t.processingInstruction }],
+  parseInline: [{
+    name: 'Highlight',
+    parse(cx, next, pos) {
+      if (next !== 61 || cx.char(pos + 1) !== 61 || cx.char(pos + 2) === 61 || cx.char(pos - 1) === 61) return -1;
+      const before = cx.slice(pos - 1, pos), after = cx.slice(pos + 2, pos + 3);
+      const sB = /\s|^$/.test(before), sA = /\s|^$/.test(after), pB = PUNCT.test(before), pA = PUNCT.test(after);
+      return cx.addDelimiter(HighlightDelim, pos, pos + 2, !sA && (!pA || sB || pB), !sB && (!pB || sA || pA));
+    },
+    after: 'Emphasis',
+  }],
+};
+
+/* ---------- Focus mode (dim everything but the paragraph being edited) and typewriter scrolling ---------- */
+const focusDeco = Decoration.line({ class: 'cm-focusPara' });
+function focusRange(state) {
+  const doc = state.doc, here = doc.lineAt(state.selection.main.head).number, blank = (n) => !doc.line(n).text.trim();
+  if (blank(here)) return [here, here];
+  let a = here, z = here;
+  while (a > 1 && !blank(a - 1)) a--;
+  while (z < doc.lines && !blank(z + 1)) z++;
+  return [a, z];
+}
+const focusPlugin = ViewPlugin.fromClass(class {
+  constructor(view) { this.decorations = this.build(view); }
+  update(u) { if (u.docChanged || u.selectionSet || u.viewportChanged) this.decorations = this.build(u.view); }
+  build(view) {
+    const [a, z] = focusRange(view.state), out = [];
+    for (let n = a; n <= z; n++) out.push(focusDeco.range(view.state.doc.line(n).from));
+    return Decoration.set(out);
+  }
+}, { decorations: (v) => v.decorations });
+const focusExt = [focusPlugin, EditorView.editorAttributes.of({ class: 'cm-focusMode' })];
+/* Keeps the line being typed on near the middle of the screen. Mouse clicks do not scroll (that would move the text under the pointer). */
+const typewriterExt = [
+  EditorView.editorAttributes.of({ class: 'cm-typewriter' }),
+  EditorView.updateListener.of((u) => {
+    if (!u.view.hasFocus) return;
+    const typed = u.docChanged && u.transactions.some((tr) => tr.isUserEvent('input') || tr.isUserEvent('delete'));
+    const keyMove = u.selectionSet && !u.docChanged && u.transactions.some((tr) => tr.isUserEvent('select') && !tr.isUserEvent('select.pointer'));
+    if (!typed && !keyMove) return;
+    const head = u.state.selection.main.head;
+    requestAnimationFrame(() => { try { u.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: 'center' }) }); } catch (e) { /* view gone */ } });
+  }),
+];
+
 /* ---------- Highlighting ---------- */
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const mdStyle = HighlightStyle.define([
@@ -41,6 +92,7 @@ const mdStyle = HighlightStyle.define([
   { tag: t.strong, fontWeight: '700' },
   { tag: t.emphasis, fontStyle: 'italic' },
   { tag: t.strikethrough, textDecoration: 'line-through' },
+  { tag: hlTag, backgroundColor: 'var(--hl, #fef08a)', borderRadius: '2px' },
   { tag: [t.link, t.url], color: 'var(--link, #2563eb)' },
   { tag: t.monospace, color: 'var(--code, #9a3412)', fontFamily: MONO },
   { tag: t.quote, color: 'var(--tx3, #475569)' },
@@ -66,6 +118,10 @@ const theme = EditorView.theme({
   '.cm-tooltip.cm-tooltip-autocomplete': { border: '1px solid var(--bd, #cbd5e1)', borderRadius: '8px', boxShadow: '0 8px 24px rgba(15,23,42,.18)', overflow: 'hidden' },
   '.cm-tooltip-autocomplete ul li': { padding: '3px 10px !important', fontFamily: 'system-ui, sans-serif' },
   '.cm-completionDetail': { color: 'var(--muted, #64748b)', marginLeft: '10px', fontStyle: 'normal' },
+  '&.cm-focusMode .cm-line': { opacity: '0.32', transition: 'opacity .15s' },
+  '&.cm-focusMode .cm-line.cm-focusPara': { opacity: '1' },
+  '&.cm-focusMode .cm-activeLine': { backgroundColor: 'transparent' },
+  '&.cm-typewriter .cm-content': { paddingBottom: '50vh' },
 });
 
 /* ---------- Fold embedded base64 images into a small chip ---------- */
@@ -204,7 +260,7 @@ function shiftList(view, dir) {
 /* What formatting is active at the caret (drives the toolbar's pressed states). */
 function formatStateAt(view) {
   const st = view.state, pos = st.selection.main.head, ln = st.doc.lineAt(pos);
-  const out = { heading: 0, bold: false, italic: false, strike: false, code: false, list: null, quote: false, plain: false };
+  const out = { heading: 0, bold: false, italic: false, strike: false, highlight: false, code: false, list: null, quote: false, plain: false };
   for (let n = syntaxTree(st).resolveInner(pos, -1); n; n = n.parent) {
     let m;
     if (n.name === 'Frontmatter' || n.name === 'FencedCode' || n.name === 'CodeBlock') return { ...out, plain: true };
@@ -212,6 +268,7 @@ function formatStateAt(view) {
     else if (n.name === 'StrongEmphasis') out.bold = true;
     else if (n.name === 'Emphasis') out.italic = true;
     else if (n.name === 'Strikethrough') out.strike = true;
+    else if (n.name === 'Highlight') out.highlight = true;
     else if (n.name === 'InlineCode') out.code = true;
     else if (n.name === 'Blockquote') out.quote = true;
   }
@@ -259,8 +316,8 @@ export function makeSlash(onCommand) {
 
 /* ---------- Public factory ---------- */
 export function createEditor(parent, opts = {}) {
-  const ro = new Compartment(), wrap = new Compartment(), live = new Compartment();
-  let readOnly = !!opts.readOnly, wrapping = opts.wrap !== false, liveOn = opts.live !== false;
+  const ro = new Compartment(), wrap = new Compartment(), live = new Compartment(), focusC = new Compartment(), typeC = new Compartment();
+  let readOnly = !!opts.readOnly, wrapping = opts.wrap !== false, liveOn = opts.live !== false, focusOn = !!opts.focusMode, typeOn = !!opts.typewriter;
   const liveExt = () => (liveOn ? liveExtensions(opts) : []);
   const hasFiles = (e) => [...(e.dataTransfer?.items || [])].some((i) => i.kind === 'file');
   const imgFiles = (list) => [...(list || [])].filter((f) => f.type && f.type.startsWith('image/'));
@@ -270,17 +327,19 @@ export function createEditor(parent, opts = {}) {
       history(), indentOnInput(), bracketMatching(), highlightSelectionMatches(),
       closeBrackets(),
       EditorState.languageData.of(() => [{ closeBrackets: { brackets: ['(', '[', '{', '`'] } }]),
-      markdown({ base: markdownLanguage, extensions: [Frontmatter] }),
+      markdown({ base: markdownLanguage, extensions: [Frontmatter, Highlight] }),
       syntaxHighlighting(mdStyle),
       autocompletion({ override: [makeSlash(opts.onCommand)], icons: false, defaultKeymap: true }),
       imgFold, theme,
       ro.of(EditorState.readOnly.of(readOnly)),
       wrap.of(wrapping ? EditorView.lineWrapping : []),
       live.of(liveExt()),
+      focusC.of(focusOn ? focusExt : []), typeC.of(typeOn ? typewriterExt : []),
       Prec.highest(keymap.of([
         { key: 'Mod-b', run: (v) => toggleWrap(v, '**', 'bold text') },
         { key: 'Mod-i', run: (v) => toggleWrap(v, '*', 'italic text') },
         { key: 'Mod-e', run: (v) => toggleWrap(v, '`', 'code') },
+        { key: 'Mod-Shift-h', run: (v) => toggleWrap(v, '==', 'highlighted text') },
         { key: 'Mod-k', run: (v) => (opts.onLink ? (opts.onLink(), true) : insertLink(v)) },
         { key: 'Mod-Alt-1', run: (v) => setHeading(v, 1) }, { key: 'Mod-Alt-2', run: (v) => setHeading(v, 2) },
         { key: 'Mod-Alt-3', run: (v) => setHeading(v, 3) }, { key: 'Mod-Alt-4', run: (v) => setHeading(v, 4) },
@@ -349,6 +408,9 @@ export function createEditor(parent, opts = {}) {
     isWrapping: () => wrapping,
     setLive(v) { if (!!v === liveOn) return; liveOn = !!v; view.dispatch({ effects: live.reconfigure(liveExt()) }); if (liveOn) view.dispatch({}); },   // the empty dispatch lets the frontmatter guard move the caret off the card
     isLive: () => liveOn,
+    setFocusMode(v) { focusOn = !!v; view.dispatch({ effects: focusC.reconfigure(focusOn ? focusExt : []) }); },
+    setTypewriter(v) { typeOn = !!v; view.dispatch({ effects: typeC.reconfigure(typeOn ? typewriterExt : []) }); if (typeOn && view.hasFocus) view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: 'center' }) }); },
+    isFocusMode: () => focusOn, isTypewriter: () => typeOn,
     refreshFront() { if (liveOn) view.dispatch({ effects: refreshFm.of(null) }); },
     /* Tabs: keep a document's undo history, caret and scroll position while another file is shown. */
     snapshot() { try { return { json: view.state.toJSON({ history: historyField }), scroll: view.scrollDOM.scrollTop }; } catch (e) { return null; } },
@@ -369,7 +431,7 @@ export function createEditor(parent, opts = {}) {
     gotoLine(n) { const ln = view.state.doc.line(Math.max(1, Math.min(n, view.state.doc.lines))); view.dispatch({ selection: { anchor: ln.from }, effects: EditorView.scrollIntoView(ln.from, { y: 'start', yMargin: 24 }) }); },
     /* formatting */
     bold: () => toggleWrap(view, '**', 'bold text'), italic: () => toggleWrap(view, '*', 'italic text'), code: () => toggleWrap(view, '`', 'code'),
-    strike: () => toggleWrap(view, '~~', 'text'), link: () => (opts.onLink ? (opts.onLink(), true) : insertLink(view)),
+    strike: () => toggleWrap(view, '~~', 'text'), highlight: () => toggleWrap(view, '==', 'highlighted text'), link: () => (opts.onLink ? (opts.onLink(), true) : insertLink(view)),
     heading: (n) => setHeading(view, n), setHeading: (n) => setHeadingLevel(view, n),
     indent: () => shiftList(view, 1), outdent: () => shiftList(view, -1),
     formatState: () => formatStateAt(view),

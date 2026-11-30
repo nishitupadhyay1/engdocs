@@ -244,7 +244,8 @@ Use it sparingly for notes to the next editor. Anything the reader of the PDF mu
 
 ## 3. What is NOT supported (do not use)
 
-* `==highlight==`, `H~2~O` / `x^2^` sub- and superscript (`~2~` renders as strikethrough; write `H₂O`, `x²`, or use LaTeX `$x^2$`).
+* `==highlight==` in controlled documents: the app shows it, but the VS Code extension 0.1.8 prints the `==` marks. Use **bold** instead. (In notes it is fine.)
+* `H~2~O` / `x^2^` sub- and superscript (`~2~` renders as strikethrough; write `H₂O`, `x²`, or use LaTeX `$x^2$`).
 * GitHub alerts (`> [!NOTE]`). Use `> **Note:**`.
 * Definition lists (`Term` newline `: definition`). Use a two-column table.
 * Mermaid, PlantUML or other diagram code blocks. Describe the diagram, or give an image path the user supplied, or ask for the image.

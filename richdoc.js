@@ -105,12 +105,25 @@ const EngRich = (() => {
     return { tokens: out, lists };
   }
 
+  /* ==highlighted text== (an inline extension; code spans and maths are already out of the way when it runs) */
+  const markExt = {
+    name: 'mark', level: 'inline',
+    start(src) { const i = src.indexOf('=='); return i < 0 ? undefined : i; },
+    tokenizer(src) {
+      const m = /^==(?!=)(?=\S)([\s\S]*?[^\s=])==(?!=)/.exec(src);
+      if (m && !/\n\s*\n/.test(m[1])) return { type: 'mark', raw: m[0], tokens: this.lexer.inlineTokens(m[1]) };
+      return undefined;
+    },
+    renderer(t) { return `<mark>${this.parser.parseInline(t.tokens)}</mark>`; },
+  };
+
   /* marked extensions that draw the tokens made by prepare(); o.prefix keeps ids unique when a page shows the same document twice */
   function extensions(o) {
     const cap = (t) => {
       return `<figcaption><span class="cap-n">${esc(t.label)}</span>${t.capHtml ? `<span class="cap-t"> – ${t.capHtml}</span>` : ''}</figcaption>`;
     };
     return [
+      markExt,
       { name: 'rtable', renderer(t) {
         let h = this.parser.parse([t.inner]);
         if (t.widths) h = h.replace('<table>', `<table class="fixed"><colgroup>${t.widths.map((w) => `<col style="width:${w}%">`).join('')}</colgroup>`);
@@ -155,6 +168,6 @@ const EngRich = (() => {
     return html;
   }
 
-  return { slugKey, slugOf, addSlug, decodeEntities, parseAttrs, extractFootnotes, prepare, extensions, finish, widthsFrom };
+  return { slugKey, slugOf, addSlug, decodeEntities, parseAttrs, extractFootnotes, prepare, extensions, markExt, finish, widthsFrom };
 })();
 if (typeof module !== 'undefined') module.exports = EngRich;
