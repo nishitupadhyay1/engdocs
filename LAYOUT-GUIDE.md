@@ -111,6 +111,8 @@ page_setup:
 
 **Page numbers:** the contents, list of tables and list of figures show page numbers when you export with the **VS Code extension**, which prints twice to find where each heading landed. The web app's own *Export to PDF* (the browser print dialog) cannot do this, so there those lists have no page numbers.
 
+**Links to headings by their text** also work, in the GitHub / VS Code style: `[Back to top](#my-document-title)`. See the features guide for the rules.
+
 ## 7. Footnotes
 
 ```

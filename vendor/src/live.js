@@ -765,7 +765,7 @@ export function liveExtensions(ctx) {
               }
               break;
             }
-            case 'EmphasisMark': case 'StrikethroughMark': { const p = n.parent; if (p && !lineAct(p.from, p.to)) rep(node.from, node.to); break; }
+            case 'EmphasisMark': case 'StrikethroughMark': case 'HighlightMark': { const p = n.parent; if (p && !lineAct(p.from, p.to)) rep(node.from, node.to); break; }
             case 'CodeMark': { const p = n.parent; if (p && p.name === 'InlineCode' && !lineAct(p.from, p.to)) rep(node.from, node.to); break; }
             case 'InlineCode': deco.push(Decoration.mark({ class: 'cm-live-icode' }).range(node.from, node.to)); break;
             case 'QuoteMark': if (!lineAct(node.from, node.to)) hideSp(node.from, node.to); break;

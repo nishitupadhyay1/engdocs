@@ -197,6 +197,10 @@ As shown in [](#duty) and [](#curve), …
 * Ids use letters, digits, `-`, `_`. Each id must be unique.
 * A reference to an id that does not exist prints `??`. Check every `[](#…)` has a matching id.
 
+### Links to headings (contents, "Back to top")
+
+`[Back to top](#main-heading-text)` works. The target is the heading text in lower case with spaces as hyphens and punctuation removed (`## Varsha Milan / Angira` is `#varsha-milan-angira`). Matching is not case-sensitive. A repeated heading is `#name`, then `#name-1`. Check each link matches a heading that exists. Do not use `&ensp;` or `&emsp;` to indent headings; use plain headings.
+
 ### Footnotes
 
 ```markdown
@@ -240,7 +244,8 @@ Use it sparingly for notes to the next editor. Anything the reader of the PDF mu
 
 ## 3. What is NOT supported (do not use)
 
-* `==highlight==`, `H~2~O` / `x^2^` sub- and superscript (`~2~` renders as strikethrough; write `H₂O`, `x²`, or use LaTeX `$x^2$`).
+* `==highlight==` in controlled documents: the app shows it, but the VS Code extension 0.1.8 prints the `==` marks. Use **bold** instead. (In notes it is fine.)
+* `H~2~O` / `x^2^` sub- and superscript (`~2~` renders as strikethrough; write `H₂O`, `x²`, or use LaTeX `$x^2$`).
 * GitHub alerts (`> [!NOTE]`). Use `> **Note:**`.
 * Definition lists (`Term` newline `: definition`). Use a two-column table.
 * Mermaid, PlantUML or other diagram code blocks. Describe the diagram, or give an image path the user supplied, or ask for the image.

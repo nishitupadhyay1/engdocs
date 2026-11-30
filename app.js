@@ -227,7 +227,7 @@ function renderBody(src, opts = {}) {
   src = pre.text;
   const prot = protect(src), maths = prot.maths;
   const fn = EngRich.extractFootnotes(prot.text), text = fn.text;                    // footnote definitions come out of the body; math is already hidden
-  const anchors = new Map(), rissues = [], sections = [];
+  const anchors = new Map(), rissues = [], sections = [], slugs = new Map();
   const toc = [], cnt = [0, 0, 0, 0];
   let hIdx = 0, taskIdx = 0, imgIdx = 0;
 
@@ -237,6 +237,7 @@ function renderBody(src, opts = {}) {
     heading(t, level, raw) {
       const i = hIdx++, at = EngRich.parseAttrs(t);                                 // "## Title {#id .landscape}"
       t = at.text; raw = EngRich.parseAttrs(raw).text;
+      EngRich.addSlug(slugs, t, i);                                                  // so [text](#heading-text) finds it
       let num = '';
       if (level <= 4) {
         cnt[level - 1]++;
@@ -294,7 +295,7 @@ function renderBody(src, opts = {}) {
     const inst = new marked.Marked({ gfm: true, breaks: false, renderer, extensions: EngRich.extensions({ prefix }) });
     const prep = EngRich.prepare(inst.lexer(text), inst, { tableWidths: effectivePage(opts.meta).table_widths === 'dashes', anchors, issues: rissues });
     lists.tables = prep.lists.tables; lists.figures = prep.lists.figures;
-    html = EngRich.finish(inst.parser(prep.tokens), { anchors, prefix, issues: rissues, inst, footnotes: fn.defs });
+    html = EngRich.finish(inst.parser(prep.tokens), { anchors, prefix, issues: rissues, inst, footnotes: fn.defs, slugs });
   } catch (e) {
     console.error('Markdown parse failed', e);
     html = `<pre class="math-err">${esc(e.message)}</pre>`;
@@ -368,6 +369,7 @@ function refresh() {
   if (incWanted.size) loadWantedIncludes().then((n) => { if (n) refresh(); });
   updateActiveToc();
   updateStats();
+  updateRenameHint();
   document.title = (parsed.meta && parsed.meta.doc_number ? parsed.meta.doc_number + ' – ' : '') + 'Engineering Document & Note Manager';
 }
 let rdTimer = null;
@@ -619,6 +621,11 @@ function paperOf(pg) {                                   // -> { name, pw, ph (p
 }
 const landscapeDoc = (pg) => /^landscape$/i.test(String((pg && pg.orientation) || ''));
 const mmStr = (n) => String(Math.round(n * 100) / 100) + 'mm';
+function pageMargin(pg) {                                // "margin: …" from margin_top/right/bottom/left (mm, 5 to 50), or nothing for the standard margins
+  const mm = (v, d) => { const n = parseFloat(v); return Number.isFinite(n) ? Math.min(50, Math.max(5, n)) : d; };
+  return ['margin_top', 'margin_right', 'margin_bottom', 'margin_left'].some((k) => pg[k] != null && pg[k] !== '')
+    ? `margin: ${mm(pg.margin_top, 24)}mm ${mm(pg.margin_right, 18)}mm ${mm(pg.margin_bottom, 22)}mm ${mm(pg.margin_left, 18)}mm;` : '';
+}
 function pageDims(pg) {                                  // the document's own page, and the two named variants used for landscape/portrait sections
   const p = paperOf(pg), land = landscapeDoc(pg);
   return { ...p, land, w: land ? p.ph : p.pw, h: land ? p.pw : p.ph, size: `${mmStr(land ? p.ph : p.pw)} ${mmStr(land ? p.pw : p.ph)}`, wide: `${mmStr(p.ph)} ${mmStr(p.pw)}`, tall: `${mmStr(p.pw)} ${mmStr(p.ph)}` };
@@ -636,7 +643,7 @@ function buildNotePrint(parsed) {
   const rule = '0.4pt solid #94a3b8';
   const box = `font: ${pg.font_size}pt Arial, Helvetica, sans-serif; color: #334155; white-space: nowrap;`;
   const mb = (pos, tpl) => { const edge = pos.startsWith('top') ? 'bottom' : 'top'; return `@${pos} { content: ${tplToCss(tpl, vals)}; ${box} ${pg.rule ? `border-${edge}: ${rule}; padding-${edge}: 2mm;` : ''} }`; };
-  $('#printPageStyle').textContent = `@media print { @page { size: ${pageDims(pg).size}; ${['top-left','top-center','top-right','bottom-left','bottom-center','bottom-right'].map((p, i) => mb(p, [pg.header_left, pg.header_centre, pg.header_right, pg.footer_left, pg.footer_centre, pg.footer_right][i])).join('\n')} } }`;
+  $('#printPageStyle').textContent = `@media print { @page { size: ${pageDims(pg).size}; ${pageMargin(pg)} ${['top-left','top-center','top-right','bottom-left','bottom-center','bottom-right'].map((p, i) => mb(p, [pg.header_left, pg.header_centre, pg.header_right, pg.footer_left, pg.footer_centre, pg.footer_right][i])).join('\n')} } }`;
 }
 
 function buildPrint() {
@@ -715,9 +722,7 @@ function pageCss(pg, mb, landscape, noCover) {
   }).join('\n');
   const om = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : null);
   const first = om(pg.first), even = om(pg.even), odd = om(pg.odd), mirror = pg.mirror === true;
-  const mm = (v, d) => { const n = parseFloat(v); return Number.isFinite(n) ? Math.min(50, Math.max(5, n)) : d; };
-  const hasMargin = ['margin_top', 'margin_right', 'margin_bottom', 'margin_left'].some((k) => pg[k] != null && pg[k] !== '');
-  const margin = hasMargin ? `margin: ${mm(pg.margin_top, 24)}mm ${mm(pg.margin_right, 18)}mm ${mm(pg.margin_bottom, 22)}mm ${mm(pg.margin_left, 18)}mm;` : '';
+  const margin = pageMargin(pg);
   const all = {}; PAGE_KEYS.forEach((k) => (all[k] = pg[k]));
   let css = `@media print {
     @page { size: ${dims.size}; ${margin}
@@ -1361,6 +1366,7 @@ async function createDocFile(raw, content) {
   if (!segs.length || segs.some((s) => s === '.' || s === '..' || /[<>:"|?*\x00-\x1f]/.test(s))) throw new Error('Invalid file name.');
   let last = segs.pop();
   if (!/\.(md|markdown|txt)$/i.test(last)) last += '.md';
+  for (const seg of [...segs, last]) { const why = nameProblem(seg, new Set(), ''); if (why) throw new Error(`“${seg}”: ${why}`); }
   let dir = state.dir;
   for (const s of segs) dir = await dir.getDirectoryHandle(s, { create: true });
   try { await dir.getFileHandle(last); throw new Error('A file with that name already exists.'); }
@@ -1370,10 +1376,10 @@ async function createDocFile(raw, content) {
   await scanFolder();
   return state.files.find((f) => f.path === [...segs, last].join('/'));
 }
-async function openFolder() {
-  if (!FS_OK) { toast('Folder access needs Chrome, Edge or Brave.', true); return; }
+async function openFolder(opts = {}) {
+  if (!FS_OK) { toast('Folder access needs Chrome, Edge or Brave.', true); return false; }
   try {
-    const h = await window.showDirectoryPicker({ id: 'engdocs', mode: 'readwrite' });
+    const h = await window.showDirectoryPicker(Object.assign({ id: 'engdocs', mode: 'readwrite' }, opts.startIn ? { startIn: opts.startIn } : {}));
     const prevMd = state.md, hadUnlinked = !state.fileHandle && prevMd.trim();
     if (state.dirty) await persistNow();
     state.dir = h; state.needsReconnect = false; state.pendingFile = null; state.fileHandle = null; state.filePath = null;
@@ -1385,7 +1391,8 @@ async function openFolder() {
       const name = prompt('File name:', ((pm && pm.doc_number) || 'document').replace(/[^\w.\-]+/g, '_'));
       if (name && name.trim()) { const ent = await createDocFile(name, prevMd); if (activeTab) activeTab.seedMd = state.md; await openFileEntry(ent); }
     }
-  } catch (e) { if (e.name !== 'AbortError') { console.error(e); toast('Could not open folder: ' + e.message, true); } }
+    return true;
+  } catch (e) { if (e.name !== 'AbortError') { console.error(e); toast('Could not open folder: ' + e.message, true); } return false; }
 }
 async function activateFolder() {
   state.needsReconnect = false;
@@ -2039,7 +2046,7 @@ function frontCardHTML(text) {
   return card ? sanitize(card).replace(/<\/div>$/, '<div class="fmhint">Click to edit the document information</div></div>') : '';
 }
 function renderCellInline(md) {          // inline Markdown of one table cell → sanitised HTML (used by the live-preview table)
-  try { inlineMd = inlineMd || new marked.Marked({ gfm: true, breaks: false }); return sanitize(inlineMd.parseInline(md)); }
+  try { inlineMd = inlineMd || new marked.Marked({ gfm: true, breaks: false, extensions: [EngRich.markExt] }); return sanitize(inlineMd.parseInline(md)); }
   catch (e) { return esc(md); }
 }
 function sanitize(html) {
@@ -2141,7 +2148,7 @@ $('#btnMigrate').addEventListener('click', migrateImages);
    Format bar, File menu, status bar
    ===================================================================== */
 const FB = {
-  bold: () => editor.bold(), italic: () => editor.italic(), strike: () => editor.strike(), code: () => editor.code(),
+  bold: () => editor.bold(), italic: () => editor.italic(), strike: () => editor.strike(), highlight: () => editor.highlight(), code: () => editor.code(),
   h1: () => editor.heading(1), h2: () => editor.heading(2), h3: () => editor.heading(3),
   bullet: () => editor.bullet(), number: () => editor.number(), task: () => editor.task(), quote: () => editor.quote(),
   link: () => editor.link(),
@@ -2184,7 +2191,7 @@ function updateFormatBar() {
     if (!f) return;
     const on = (sel, v) => { const el = $(sel); if (el) { el.classList.toggle('on', !!v); el.setAttribute('aria-pressed', v ? 'true' : 'false'); } };
     on('#formatBar [data-cmd="bold"]', f.bold); on('#formatBar [data-cmd="italic"]', f.italic);
-    on('#formatBar [data-cmd="strike"]', f.strike); on('#formatBar [data-cmd="code"]', f.code);
+    on('#formatBar [data-cmd="strike"]', f.strike); on('#formatBar [data-cmd="code"]', f.code); on('#formatBar [data-cmd="highlight"]', f.highlight);
     on('#formatBar [data-cmd="quote"]', f.quote);
     $('#fbHeading').textContent = (f.heading ? 'Heading ' + f.heading : 'Body text') + ' ▾';
     $('#fbHeading').classList.toggle('on', f.heading > 0);
@@ -2259,6 +2266,18 @@ const updateStats = debounce(() => {
 /* =====================================================================
    Scroll sync (editor → preview) and active-section highlight in the Contents list
    ===================================================================== */
+/* The line of the heading a "#heading-text" link points to (editor modes). Uses the same slug rules as the rendered page. */
+function sourceHeadingLine(id) {
+  const want = EngRich.slugKey(id), table = new Map(), lines = new Map(); let fence = false;
+  state.md.split('\n').forEach((l, i) => {
+    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; return; }
+    const m = !fence && /^ {0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(l); if (!m) return;
+    const txt = EngRich.parseAttrs(m[1]).text.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`~]/g, '');
+    const before = table.size; EngRich.addSlug(table, txt, i + 1);
+    if (table.size > before) lines.set([...table.keys()].pop(), i + 1);
+  });
+  return lines.get(want) || 0;
+}
 function headingLines(body) {
   const fm = splitFrontmatter(state.md);
   const off = fm.yamlText === null ? 0 : state.md.slice(0, state.md.length - fm.body.length).split('\n').length - 1;
@@ -3390,7 +3409,13 @@ document.addEventListener('click', (e) => {
   if (raw.startsWith('#')) {                                                         // cross-reference, footnote or heading link inside the page: scroll there without touching the address bar
     if (a.closest('#view0, #view1')) return;                                          // the side panes have their own handler
     const grp = a.closest('#grp0, #grp1'), el = raw.length > 1 ? document.getElementById(raw.slice(1)) : null;
-    if (el && grp.contains(el)) { e.preventDefault(); el.scrollIntoView({ block: 'start' }); }
+    if (el && grp.contains(el)) { e.preventDefault(); el.scrollIntoView({ block: 'start' }); return; }
+    if (a.closest('.cm-content') && !(e.ctrlKey || e.metaKey)) return;               // in the editor a plain click just places the cursor
+    if (a.closest('.cm-content') && raw.length > 1) {                                  // a link written as #heading-text, followed in the editor
+      const ln = sourceHeadingLine(raw.slice(1));
+      e.preventDefault();
+      if (ln) { editor.gotoLine(ln); editor.focus(); } else toast('No heading matches ' + raw, true);
+    }
     return;
   }
   if (a.closest('.cm-content') && !(e.ctrlKey || e.metaKey)) return;               // in the editor a plain click just places the cursor
@@ -3438,6 +3463,193 @@ async function boot() {
   }
   persistTabs();
 }
+/* =====================================================================
+   Writing modes: focus (dim all but the current paragraph) and typewriter scrolling. Remembered in this browser.
+   ===================================================================== */
+const WRITE_KEY = 'engdocs-writing';
+const writeCfg = (() => { try { return JSON.parse(localStorage.getItem(WRITE_KEY)) || {}; } catch (e) { return {}; } })();
+function setWritingMode(kind, on) {
+  writeCfg[kind] = !!on;
+  try { localStorage.setItem(WRITE_KEY, JSON.stringify(writeCfg)); } catch (e) { /* storage blocked: not remembered */ }
+  try { if (kind === 'focus') editor.setFocusMode(on); else editor.setTypewriter(on); } catch (e) { console.warn(e); }
+  const b = $(kind === 'focus' ? '#btnFocus' : '#btnTypewriter');
+  b.textContent = (kind === 'focus' ? 'Focus: ' : 'Typewriter: ') + (on ? 'on' : 'off');
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+$('#btnFocus').addEventListener('click', () => { setWritingMode('focus', !writeCfg.focus); editor.focus(); });
+$('#btnTypewriter').addEventListener('click', () => { setWritingMode('typewriter', !writeCfg.typewriter); editor.focus(); });
+setWritingMode('focus', !!writeCfg.focus); setWritingMode('typewriter', !!writeCfg.typewriter);
+
+/* =====================================================================
+   Suggested file name: a file still called new-document / new-note / untitled is offered a name built from its
+   document number and title (or its first heading), cleaned for Windows. One click renames it (links to it are updated as usual).
+   ===================================================================== */
+const DEFAULT_STEM = /^(new-document|new-note|untitled(?:[- ]document)?|document)(?:[- ]?\d+|\s*\(\d+\))?$/i;
+function windowsSafeName(raw) {
+  let n = String(raw || '').replace(/ /g, ' ').replace(/[\r\n\t]+/g, ' ').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ')
+    .replace(/\s+/g, ' ').replace(/^[.\s]+|[.\s]+$/g, '');
+  if (n.length > 100) n = n.slice(0, 100).replace(/[.\s]+$/g, '');
+  return !n || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(n) ? '' : n;
+}
+function suggestedStem(md) {
+  const p = parseDoc(md), m = p.meta || {};
+  const title = String(m.title || '').trim() || (() => { const h = p.body.match(/^#\s+(.+?)\s*#*\s*$/m); return h ? EngRich.parseAttrs(h[1]).text.replace(/[*_`~]/g, '').trim() : ''; })();
+  const num = String(m.doc_number || '').trim();
+  return windowsSafeName(num && title ? `${num} ${title}` : num || title);
+}
+let renameTo = null;
+function updateRenameHint() {
+  const chip = $('#stRename'); renameTo = null;
+  const path = state.filePath, ok = path && state.fileHandle && state.dir && !state.needsReconnect && nodeAt(path) && !isPlain();
+  const stem = ok ? baseName(path).replace(/\.(md|markdown)$/i, '') : '';
+  const want = ok && DEFAULT_STEM.test(stem) ? suggestedStem(state.md) : '';
+  if (!want || want.toLowerCase() === stem.toLowerCase() || DEFAULT_STEM.test(want)) { chip.hidden = true; return; }
+  renameTo = want + (/\.markdown$/i.test(path) ? '.markdown' : '.md');
+  chip.textContent = `Rename to “${renameTo}”`; chip.title = `This file still has a default name (${baseName(path)}). Click to rename it after its document number and title.`;
+  chip.hidden = false;
+}
+$('#stRename').addEventListener('click', async () => {
+  const node = renameTo && nodeAt(state.filePath); if (!node) return;
+  try {
+    if (state.dirty) await persistNow();
+    const taken = await namesIn(node.parent), stem = renameTo.replace(/\.(md|markdown)$/i, ''), ext = renameTo.slice(stem.length);
+    let name = renameTo, n = 1;
+    while (taken.has(name.toLowerCase()) && name.toLowerCase() !== node.name.toLowerCase()) name = `${stem} (${++n})${ext}`;
+    const why = nameProblem(name, taken, node.name.toLowerCase()); if (why) { toast(why, true); return; }
+    await relocate(node, node.parent, dirName(node.path), name, 'Renamed');
+  } catch (e) { console.error(e); toast('Could not rename: ' + e.message, true); }
+  updateRenameHint();
+});
+
+/* =====================================================================
+   Copy as formatted text: the selection (or the whole document body) as HTML with inline styles, so it pastes into
+   Outlook, Teams or Word with its tables, bold, lists and highlights. The Markdown goes on the clipboard as plain text too.
+   ===================================================================== */
+const COPY_CSS = {
+  table: 'border-collapse:collapse;margin:8px 0;font-family:Arial,sans-serif;font-size:10pt',
+  'th,td': 'border:1px solid #94a3b8;padding:4px 8px;text-align:left;vertical-align:top',
+  th: 'background:#f1f5f9;font-weight:bold',
+  pre: 'background:#f8fafc;border:1px solid #e2e8f0;padding:8px;font-family:Consolas,monospace;font-size:9.5pt;white-space:pre-wrap',
+  'code': 'font-family:Consolas,monospace;background:#f1f5f9;padding:0 3px',
+  blockquote: 'border-left:4px solid #94a3b8;margin:8px 0;padding:4px 12px;color:#334155',
+  mark: 'background:#fef08a',
+  'h1,h2,h3,h4,h5,h6': 'font-family:Arial,sans-serif;color:#0f172a;margin:12px 0 6px',
+  figcaption: 'font-size:9pt;color:#475569;margin:2px 0',
+};
+async function formattedHtml(md, numbered, fragment) {
+  const box = document.createElement('div');
+  if (fragment) box.appendChild(fragment);
+  else { const parsed = parseDoc(state.md); box.innerHTML = renderBody(md, { prefix: 'cp-', numbered, meta: parsed.meta, path: state.filePath }).html; }
+  box.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px'; document.body.appendChild(box);
+  try {
+    box.querySelectorAll('.copy-btn, .codeblock .lang, pre .ln, .fn-back').forEach((e) => e.remove());
+    box.querySelectorAll('.codeblock').forEach((cb) => cb.replaceWith(...cb.childNodes));
+    box.querySelectorAll('.katex-display, .katex').forEach((k) => {                    // equations: their TeX source (email clients do not draw KaTeX)
+      if (!k.isConnected) return;
+      const a = k.querySelector('annotation[encoding="application/x-tex"]'); if (!a) return;
+      const disp = k.classList.contains('katex-display'), el = document.createElement(disp ? 'p' : 'span');
+      el.textContent = disp ? `$$ ${a.textContent} $$` : `$${a.textContent}$`; k.replaceWith(el);
+    });
+    box.querySelectorAll('a[href^="#"]').forEach((a) => a.replaceWith(...a.childNodes));   // in-document links mean nothing in an email
+    box.querySelectorAll('input[type=checkbox]').forEach((c) => c.replaceWith(document.createTextNode(c.checked ? '☑ ' : '☐ ')));
+    await applyAssets(box).catch(() => {});
+    for (const img of box.querySelectorAll('img')) {                                     // pictures from the folder: embed them so they survive the paste
+      try {
+        if (!img.complete) await new Promise((r) => { img.onload = img.onerror = r; setTimeout(r, 3000); });
+        if (/^(blob:|data:)/.test(img.src) && img.naturalWidth) {
+          const c = document.createElement('canvas'), w = Math.min(img.naturalWidth, 1200), h = Math.round(img.naturalHeight * (w / img.naturalWidth));
+          c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
+          img.src = c.toDataURL(/\.jpe?g($|\?)/i.test(img.getAttribute('data-src') || '') ? 'image/jpeg' : 'image/png');
+          img.width = Math.min(w, 640);
+        }
+      } catch (e) { /* leave it as it is */ }
+    }
+    for (const [sel, css] of Object.entries(COPY_CSS)) box.querySelectorAll(sel).forEach((e) => { e.setAttribute('style', css + ';' + (e.getAttribute('style') || '')); });
+    box.querySelectorAll('pre code').forEach((e) => e.setAttribute('style', 'font-family:Consolas,monospace'));
+    box.querySelectorAll('button, .tbl-tools, .cm-widgetBuffer').forEach((e) => e.remove());
+    box.querySelectorAll('[class]').forEach((e) => e.removeAttribute('class'));
+    box.querySelectorAll('[id]').forEach((e) => e.removeAttribute('id'));
+    return `<div style="font-family:Arial,sans-serif;font-size:11pt;color:#0f172a">${box.innerHTML}</div>`;
+  } finally { box.remove(); }
+}
+async function copyFormatted() {
+  if (!state.md.trim() || !editorShown()) { toast('Open a document first.', true); return; }
+  const parsed = parseDoc(state.md), ds = getSelection();
+  let sel = '', frag = null;
+  if (previewVisible()) {                                                   // View-Only: copy what is selected on the page, as drawn
+    if (ds && ds.rangeCount && !ds.isCollapsed && $('#preview').contains(ds.getRangeAt(0).commonAncestorContainer)) { frag = ds.getRangeAt(0).cloneContents(); sel = ds.toString(); }
+  } else { try { sel = editor.selectedText(); } catch (e) { /* none */ } }
+  const whole = !sel.trim(), md = whole ? parsed.body : sel;
+  try {
+    const html = await formattedHtml(md, whole && !parsed.note, whole ? null : frag);
+    if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+      await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([md], { type: 'text/plain' }) })]);
+    } else {
+      const d = document.createElement('div'); d.contentEditable = 'true'; d.innerHTML = html; d.style.cssText = 'position:fixed;left:-10000px;top:0';
+      document.body.appendChild(d); const r = document.createRange(); r.selectNodeContents(d); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+      const ok = document.execCommand('copy'); d.remove(); if (!ok) throw new Error('the browser refused');
+    }
+    toast(whole ? 'Copied the document as formatted text. Paste it into Outlook, Teams or Word.' : 'Copied the selection as formatted text.');
+  } catch (e) { console.error(e); toast('Could not copy: ' + e.message, true); }
+}
+$('#btnCopyRich').addEventListener('click', copyFormatted);
+document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.code === 'KeyC') { e.preventDefault(); copyFormatted(); } });
+
+/* =====================================================================
+   Opening .md files from Windows Explorer (installed app, Chrome / Edge on desktop): the manifest's file_handlers
+   send double-clicked files here. A file inside the open folder opens normally; one elsewhere needs its folder
+   opened first (links, images and includes are relative to it), so the app offers that, or a read-only look.
+   ===================================================================== */
+const launchBar = $('#launchBar');
+function showLaunchBar(msg, go, alt) {
+  $('#launchMsg').textContent = msg;
+  $('#launchGo').textContent = go.label; $('#launchGo').onclick = () => { launchBar.hidden = true; go.run(); };
+  $('#launchAlt').hidden = !alt; if (alt) { $('#launchAlt').textContent = alt.label; $('#launchAlt').onclick = () => { launchBar.hidden = true; alt.run(); }; }
+  launchBar.hidden = false;
+}
+$('#launchX').addEventListener('click', () => { launchBar.hidden = true; });
+async function entryForHandle(fh) {
+  if (!state.dir) return null;
+  let parts = null; try { parts = await state.dir.resolve(fh); } catch (e) { parts = null; }
+  if (!parts || !parts.length) return null;
+  const path = parts.join('/');
+  if (state.needsReconnect) return { path, reconnect: true };
+  let entry = state.files.find((f) => f.path === path);
+  if (!entry) { await scanFolder(); entry = state.files.find((f) => f.path === path); }
+  return entry || null;
+}
+async function viewLaunchedCopy(fh) {
+  const t = newTab({ md: lf(await (await fh.getFile()).text()), seedMd: null });
+  docTabs.push(t); G[focusG].tabs.push(t); await selectTab(t); state.mode = 'view'; applyLayout(); layout();
+  toast(`Showing a copy of ${fh.name}. Changes are not saved to the file; open its folder to edit it.`);
+}
+async function openLaunchedFile(fh) {
+  const hit = await entryForHandle(fh);
+  if (hit && hit.reconnect) {
+    showLaunchBar(`To edit ${fh.name}, reconnect to “${state.dir.name}”.`, { label: 'Reconnect', run: async () => { await reconnectFolder(); const e = await entryForHandle(fh); if (e && !e.reconnect) await openFileEntry(e); } },
+      { label: 'Just view it', run: () => viewLaunchedCopy(fh) });
+    return 'reconnect';
+  }
+  if (hit) { await openFileEntry(hit); return 'opened'; }
+  showLaunchBar(`${fh.name} is not in the open folder.`, {
+    label: 'Open its folder…',
+    run: async () => {
+      if (!(await openFolder({ startIn: fh }))) return;
+      const e = await entryForHandle(fh);
+      if (e && !e.reconnect) await openFileEntry(e); else toast(`${fh.name} is not inside the folder you picked.`, true);
+    },
+  }, { label: 'Just view it', run: () => viewLaunchedCopy(fh) });
+  return 'outside';
+}
+window.__openLaunchedFiles = async (handles) => {               // also used by the tests
+  await bootDone;
+  const files = (handles || []).filter((h) => h && h.kind === 'file' && /\.(md|markdown)$/i.test(h.name));
+  const out = [];
+  for (const fh of files) out.push(await openLaunchedFile(fh));
+  return out;
+};
+if ('launchQueue' in window) window.launchQueue.setConsumer((params) => { if (params.files && params.files.length) window.__openLaunchedFiles(params.files).catch((e) => { console.error(e); toast('Could not open the file: ' + e.message, true); }); });
+
 /* Export mode (VS Code extension, command-line print): ?export=1 loads the document from __doc.json on the same origin and builds the print layout.
    A held-open script delays the page's load event until the layout is ready, so a browser that prints "on load" prints the finished document. */
 const EXPORT_MODE = new URLSearchParams(location.search).get('export') === '1';

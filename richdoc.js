@@ -23,6 +23,23 @@ const EngRich = (() => {
     return { text: String(s).slice(0, m.index), id, classes };
   }
 
+  /* ---------- heading anchors in the GitHub / VS Code style ----------
+     [Back to top](#my-title) works the way it does in VS Code's preview and on GitHub: the target is the heading's text, lower-cased, punctuation removed,
+     spaces turned into hyphens. Matching ignores upper/lower case and runs of hyphens, so #b-meeting---august and #b-meeting-august both find "B Meeting - August". */
+  const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ensp: ' ', emsp: ' ', thinsp: ' ', ndash: '–', mdash: '—', hellip: '…', bull: '•', middot: '·', times: '×', deg: '°', plusmn: '±', micro: 'µ', copy: '©', reg: '®' };
+  const decodeEntities = (s) => String(s).replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z][a-z0-9]*));/gi, (m, d, h, n) => {
+    if (d || h) { try { return String.fromCodePoint(d ? +d : parseInt(h, 16)); } catch (e) { return m; } }
+    return Object.prototype.hasOwnProperty.call(NAMED, n.toLowerCase()) ? NAMED[n.toLowerCase()] : m;
+  });
+  const slugOf = (html) => decodeEntities(String(html).replace(/<[^>]*>/g, '')).trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc}\s-]/gu, '').replace(/\s/g, '-');
+  const slugKey = (s) => { let t = String(s); try { t = decodeURIComponent(t); } catch (e) { /* keep as typed */ } return t.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc}\s-]/gu, '').replace(/\s/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, ''); };
+  /* adds a heading to a slug table; a repeated heading gets -1, -2 … like GitHub. table: Map(key -> { id, title }) */
+  function addSlug(table, html, id) {
+    const base = slugKey(slugOf(html)); if (!base) return;
+    let key = base, n = 0; while (table.has(key)) key = `${base}-${++n}`;
+    table.set(key, { id, title: decodeEntities(String(html).replace(/<[^>]*>/g, '')).trim() });
+  }
+
   /* ---------- footnotes ---------- */
   function extractFootnotes(text) {
     const m = L.mask(text), defs = new Map();
@@ -88,12 +105,25 @@ const EngRich = (() => {
     return { tokens: out, lists };
   }
 
+  /* ==highlighted text== (an inline extension; code spans and maths are already out of the way when it runs) */
+  const markExt = {
+    name: 'mark', level: 'inline',
+    start(src) { const i = src.indexOf('=='); return i < 0 ? undefined : i; },
+    tokenizer(src) {
+      const m = /^==(?!=)(?=\S)([\s\S]*?[^\s=])==(?!=)/.exec(src);
+      if (m && !/\n\s*\n/.test(m[1])) return { type: 'mark', raw: m[0], tokens: this.lexer.inlineTokens(m[1]) };
+      return undefined;
+    },
+    renderer(t) { return `<mark>${this.parser.parseInline(t.tokens)}</mark>`; },
+  };
+
   /* marked extensions that draw the tokens made by prepare(); o.prefix keeps ids unique when a page shows the same document twice */
   function extensions(o) {
     const cap = (t) => {
       return `<figcaption><span class="cap-n">${esc(t.label)}</span>${t.capHtml ? `<span class="cap-t"> – ${t.capHtml}</span>` : ''}</figcaption>`;
     };
     return [
+      markExt,
       { name: 'rtable', renderer(t) {
         let h = this.parser.parse([t.inner]);
         if (t.widths) h = h.replace('<table>', `<table class="fixed"><colgroup>${t.widths.map((w) => `<col style="width:${w}%">`).join('')}</colgroup>`);
@@ -118,6 +148,8 @@ const EngRich = (() => {
     html = html.replace(/<a class="xref" href="#([^"]*)" data-xref="([^"]*)"([^>]*)>([\s\S]*?)<\/a>/g, (all, hid, id, rest, inner) => {
       const a = anchors.get(id);
       if (a) return `<a class="xref" href="#${prefix}${id}"${rest}>${inner.trim() ? inner : esc(a.label)}</a>`;
+      const sg = o.slugs && o.slugs.get(slugKey(id));                                       // a heading, by its text (GitHub / VS Code style)
+      if (sg) return `<a class="xref" href="#${prefix}${sg.id}"${rest}>${inner.trim() ? inner : esc(sg.title)}</a>`;
       if (inner.trim()) return `<a href="#${id}"${rest}>${inner}</a>`;                  // explicit text, unknown target: leave as an ordinary link
       issues.push({ type: 'xref', id, msg: `Cross-reference to "${id}" has no target` });
       return `<a class="xref xref-missing" href="#${id}"${rest}>??</a>`;
@@ -136,6 +168,6 @@ const EngRich = (() => {
     return html;
   }
 
-  return { parseAttrs, extractFootnotes, prepare, extensions, finish, widthsFrom };
+  return { slugKey, slugOf, addSlug, decodeEntities, parseAttrs, extractFootnotes, prepare, extensions, markExt, finish, widthsFrom };
 })();
 if (typeof module !== 'undefined') module.exports = EngRich;
